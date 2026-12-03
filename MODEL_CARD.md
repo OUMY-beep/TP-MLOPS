@@ -6,12 +6,12 @@ Blocage definitif sans revue humaine (loi 09-08, art. 11). Octroi de credit.
 ## Donnees
 transactions.csv, 5 000 lignes, 11,4 % de fraudes, version DVC du TP 4.
 ## Performances (test, 1 250 transactions)
-F1 0.8636 - precision 0.8769 - rappel 0.8507.
+F1 0.8712 - precision 0.8846 - rappel 0.8582.
 ## Explicabilite
 SHAP (TreeExplainer) par decision ; graphiques globaux journalises dans MLflow.
 Variables les plus influentes : montant, puis anciennete, nuit, freq_24h.
 ## Equite (groupe A/B fictif du TP)
-Fausses alertes : A 1,08 % ; B 2,13 %. Variable proxy identifiee : anciennete.
+Fausses alertes : A 1,08 % ; B 1,86 %. Variable proxy identifiee : anciennete.
 ## Alternatives interpretables mesurees
 Logistique + log(montant) : F1 0.8593. EBM : F1 0.8538.
 ## Limites connues
