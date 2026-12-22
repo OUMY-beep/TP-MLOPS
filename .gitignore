@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+mlartifacts/
+mlruns/
+mlflow.db
+mlflow_error.txt

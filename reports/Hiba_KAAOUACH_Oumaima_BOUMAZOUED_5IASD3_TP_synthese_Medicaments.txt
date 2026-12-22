@@ -1,0 +1,320 @@
+=====================================================================
+DÉPLOIEMENT D'APPLICATIONS INTELLIGENTES - MLOps
+TP de synthèse - Projet « Médicaments » : des données réelles au
+modèle servi
+Réponses aux questions de réflexion + résultats obtenus
+Binôme : Hiba KAAOUACH - Oumaima BOUMAZOUED - 5IASD3
+=====================================================================
+
+Projet : dossier tp_synthese/
+Environnement : Windows 11, Python 3.11.1, pandas 3.0.6,
+scikit-learn 1.9.1, MLflow 3.17.1 (serveur local port 5000, SQLite).
+
+
+#####################################################################
+0. ÉTAT D'AVANCEMENT DE TOUS LES TP DU MODULE
+#####################################################################
+
+TP 1 à TP 5 : réalisés - réponses dans
+    Hiba_KAAOUACH_Oumaima_BOUMAZOUED_5IASD3_TP1_a_TP5_MLOps.txt
+TP 6 (AutoML H2O / FLAML) : réalisé - tp-mlops/reports/tp6_compte_rendu.md
+TP 7 (Prefect / Node-RED) : réalisé - tp-mlops/reports/tp7_synthese.md
+TP 8 (XAI) : réalisé - tp-mlops/reports/tp8_compte_rendu.md
+TP 9 (Docker / Kubernetes) : réalisé - TP09_compte_rendu_Docker_Kubernetes.txt
+TP de synthèse « Médicaments » : code réalisé (phases A à C) mais phase D
+    incomplète (alias staging absent, service HTTP non démontré) et aucune
+    réponse écrite -> complété et rédigé dans CE fichier.
+
+
+#####################################################################
+1. RÉSULTATS OBTENUS (chiffres réels, ré-exécutés le 16/12/2026)
+#####################################################################
+
+PHASE A - Données et exploration (python src/explorer.py)
+---------------------------------------------------------
+Source : data.gov.ma, référentiel des médicaments, producteur CNOPS (2014).
+Fichier : data/brut/medicaments_cnops.xlsx
+  Taille 480 171 octets, MD5 7dc2cc5a57646a1a5a46d7a7518ac2e3.
+  Remarque : taille et empreinte diffèrent de celles de l'énoncé
+  (530 243 octets / 68a57c72...), le fichier a probablement été ré-enregistré
+  ou renommé après téléchargement. Le CONTENU est néanmoins conforme : tous
+  les points de contrôle ci-dessous sont retrouvés à l'identique.
+
+  Dimensions              : 5 917 lignes x 12 colonnes          (OK)
+  Cible                   : 3 031 princeps (P), 2 886 génériques (G) (OK)
+  Valeurs manquantes      : DOSAGE1 = 181, UNITE_DOSAGE1 = 171, 0 ailleurs (OK)
+  Taux de remboursement   : 70 % -> 3 940 lignes, 0 % -> 1 977 lignes (OK)
+  Prix public (PPV)       : médiane 65,40 DH, maximum 38 480 DH (OK)
+  Molécules (DCI1)        : 1 134                               (OK)
+  PPV = 0 : 208 lignes ; PH = 0 : 421 lignes.
+
+Fonction unique de préparation : src/common.py -> preparer_tableau(df),
+utilisée par la comparaison, par le pipeline et par le script de registre.
+Choix de préparation :
+  - TAUX_REMBOURSEMENT « 70% » -> 70.0 (suppression du « % », conversion).
+  - DOSAGE1 : pd.to_numeric(errors="coerce") ; les valeurs manquantes ou non
+    numériques deviennent 0 ET une indicatrice dosage_manquant = 1 garde
+    l'information « dosage absent » au lieu de la perdre.
+  - Prix nuls : la division PH / PPV est protégée (PPV = 0 -> NaN -> 0).
+  - Tout est converti en float64 (exigence de la signature : double).
+11 variables (>= 7) dont 6 construites (>= 2) :
+  origine   : ppv, ph, prix_br, taux, dosage
+  construites : dosage_manquant, ratio_ph_ppv, log_ppv,
+                nb_presentations_dci (groupby DCI1 + transform count),
+                nb_noms_dci (nombre de noms commerciaux par molécule),
+                ppv_rel_dci (PPV / médiane du PPV de la molécule).
+La cible n'intervient dans aucune variable.
+
+PHASE B - Comparaison (expérience medicaments-exploration)
+----------------------------------------------------------
+Découpage 75/25, random_state = 42. Les algorithmes sensibles à l'échelle
+(régression logistique, KNN) sont placés dans un Pipeline
+make_pipeline(StandardScaler(), modèle) : le scaler n'est ajusté que sur le
+train, donc aucune fuite du test. Arbre et boosting n'en ont pas besoin
+(seuils sur une variable à la fois, invariants par changement d'échelle).
+
+  Algorithme (famille)                     F1      Précision  Rappel   Durée
+  Régression logistique (linéaire)         0,6642  0,6826     0,6469   0,088 s
+  KNN k=5 (plus proches voisins)           0,7198  0,6895     0,7528   0,017 s
+  Arbre de décision max_depth=8 (arbre)    0,7459  0,6969     0,8023   0,029 s
+  HistGradientBoosting 200 it. (boosting)  0,7992  0,7738     0,8263   0,869 s
+
+Choix : HistGradientBoosting. C'est le seul qui dépasse le seuil de 0,75, il
+a la meilleure précision ET le meilleur rappel ; son temps d'entraînement
+(< 1 s) reste négligeable. Cohérent avec la fourchette de l'enseignant
+(0,66 logistique -> 0,81 meilleur boosting).
+
+PHASE C - Pipeline (expérience medicaments-pipeline)
+----------------------------------------------------
+Préparation : 4 437 lignes d'entraînement, 1 480 de test (OK).
+Run parent « pipeline-<algo> » + 3 enfants imbriqués (1-preparer,
+2-entrainer, 3-evaluer). Seuil min_f1 = 0,75 lu dans params.yaml.
+  pipeline-hgb (200 it.)  F1 = 0,8003  -> tag validation=accepte, au registre
+  pipeline-logreg         F1 = 0,6642  -> tag validation=refuse, sys.exit(1),
+                                          run en FAILED, rien au registre
+  pipeline-hgb (50 it.)   F1 = 0,7890  -> accepté (réglage simplifié)
+mlflow run . --env-manager local exécuté (MLproject, point d'entrée main).
+
+PHASE D - Signature, registre, alias, service
+---------------------------------------------
+Signature (fichier MLmodel) : 11 entrées, toutes « double » (required),
+sortie « long ». Dossier du modèle : MLmodel, model.skops, conda.yaml,
+python_env.yaml, requirements.txt, input_example.json,
+serving_input_example.json.
+Registre medicament-generique : 4 versions (v1-v3 = HGB 200 it.,
+F1 0,800 ; v4 = HGB 50 it., F1 0,789).
+
+Corrections apportées le 16/12 (python -m src.registre) :
+  - le script plantait (import « from common » alors que params.yaml est
+    lu depuis la racine) -> import « from src.common », lancement depuis
+    la racine du projet ;
+  - en cas d'égalité de F1, staging était posé sur une copie du meilleur
+    modèle -> staging va maintenant sur la version de F1 le plus faible
+    (le réglage simplifié).
+Sortie obtenue (reports/registre_sortie.txt) :
+  version 3 : F1 = 0.800 | version 4 : F1 = 0.789 | v2, v1 : 0.800
+  [production] version 3 répond : [0]  (réel : 0)
+  --- Promotion ---      [production] version 4 répond : [0]
+  --- Retour arrière --- [production] version 3 répond : [0]
+=> alias production -> v3 (avec description), staging -> v4.
+
+Service HTTP (reports/service_http_sortie.txt) :
+  $env:MLFLOW_TRACKING_URI = "http://127.0.0.1:5000"
+  mlflow models serve -m "models:/medicament-generique@production" -p 8000 --env-manager local
+  Requête valide (TRETACNE, isotrétinoïne, générique ; SEPTIVON,
+  triclocarban, princeps) -> {"predictions": [1, 0]}
+  Requête invalide (colonne ppv_rel_dci retirée) -> HTTP 400,
+  error_class SCHEMA_ENFORCEMENT_FAILED, « Model is missing inputs
+  ['ppv_rel_dci'] » : la signature est vérifiée AVANT l'appel du modèle,
+  qui n'est jamais exécuté sur des données mal formées.
+  Observation : AMOXIL (amoxicilline, princeps) est prédit générique (1).
+  L'amoxicilline compte 157 présentations et 20 noms commerciaux : les
+  variables de groupe « tirent » toutes les présentations de cette molécule
+  vers « générique ». C'est l'illustration des limites discutées en Q1-Q3.
+
+Difficultés rencontrées
+  - « untrusted types » au chargement (format skops, MLflow >= 3.16) :
+    cause = TreePredictor de HistGradientBoosting non déclaré ; correction =
+    skops_trusted_types=["sklearn.ensemble._hist_gradient_boosting.
+    predictor.TreePredictor"] dans log_model.
+  - Signature stricte : colonnes entières refusées -> X.astype("float64").
+  - mlflow run / models serve ne lisent pas le code : adresse du serveur
+    passée par $env:MLFLOW_TRACKING_URI.
+  - mlflow models serve : « ModuleNotFoundError: No module named 'mlflow' »
+    -> uvicorn trouvé dans le PATH global et non dans le venv ; correction =
+    activer le venv (ou mettre .venv\Scripts en tête du PATH).
+  - pipeline-gb (GradientBoosting) en FAILED sans métrique : l'algorithme
+    « gb » est dans params.yaml mais pas dans construire_modele ->
+    ValueError « Algorithme inconnu ». À ajouter si on veut le sélectionner.
+  - Sous PowerShell, curl est un alias de Invoke-WebRequest : utiliser
+    Invoke-RestMethod -Method Post -ContentType "application/json".
+
+
+#####################################################################
+2. RÉPONSES AUX QUESTIONS DE RÉFLEXION
+#####################################################################
+
+Question 1. Pourquoi la régression logistique échoue-t-elle ici alors
+que les méthodes à base d'arbres réussissent ? Appuyez-vous sur la
+nature des variables.
+
+La régression logistique cherche UNE frontière linéaire : le logit est une
+somme pondérée des variables. Or nos variables ne sont pas liées
+linéairement à la cible :
+  - Les prix sont très asymétriques (médiane 65 DH, maximum 38 480 DH) et
+    leur effet dépend de la molécule : 50 DH est cher pour un antalgique,
+    très bon marché pour un anticancéreux. Corrélation linéaire avec la
+    cible quasi nulle (ppv -0,12 ; ppv_rel_dci -0,003 ; dosage -0,007).
+  - Plusieurs variables sont des seuils ou des indicatrices (taux 0/70,
+    dosage_manquant, PPV = 0 codé 0) : leur effet est par paliers.
+  - L'information utile est surtout dans des INTERACTIONS : « molécule
+    vendue par beaucoup de laboratoires ET prix bas pour cette molécule ».
+    Un modèle linéaire ne les construit pas sans qu'on les lui fournisse.
+Les arbres découpent l'espace par seuils successifs : ils captent les non-
+linéarités, les paliers et les interactions, sont insensibles à l'échelle
+et aux valeurs extrêmes. D'où l'écart mesuré : 0,664 (logistique) contre
+0,746 (arbre seul) et 0,799 (boosting, qui combine 200 arbres corrigeant
+les erreurs des précédents).
+
+
+Question 2. Votre meilleure variable construite utilise-t-elle une
+information qui serait disponible pour un médicament entièrement
+nouveau ? Qu'est-ce que cela implique pour le modèle en production ?
+
+Non, pas complètement. Les meilleures variables sont calculées PAR
+MOLÉCULE sur l'ensemble du référentiel : nb_presentations_dci,
+nb_noms_dci, ppv_rel_dci. Mesure de leur apport (même découpage) :
+  avec variables de groupe    : logreg 0,664 | knn 0,720 | arbre 0,746 | hgb 0,799
+  sans variables de groupe    : logreg 0,623 | knn 0,638 | arbre 0,691 | hgb 0,695
+  => +10 points de F1 pour le boosting : sans elles le seuil n'est pas atteint.
+Pour une molécule ENTIÈREMENT nouvelle (premier dépôt, donc presque
+toujours un princeps), le groupe ne contient qu'une ligne :
+nb_presentations = 1, nb_noms = 1, ppv_rel = 1. Le modèle ne dispose
+alors plus que des prix et du taux, soit la situation « sans variables de
+groupe » (F1 ~ 0,69). De plus, ces variables changent avec le temps : à
+chaque nouveau générique, les valeurs des autres présentations de la même
+molécule changent aussi.
+Implications pour la production :
+  - le service ne peut pas recevoir une ligne isolée : il faut calculer les
+    variables de groupe à partir d'une table de référence (le référentiel
+    courant), versionnée avec le modèle (DVC) et identique à celle de
+    l'entraînement - sinon écart entraînement / service (training-serving
+    skew) ;
+  - attention à la fuite : dans notre code ces agrégats sont calculés sur
+    TOUT le fichier avant le découpage ; le test participe donc au calcul.
+    Il faudrait les calculer sur le train seul (ou dans un transformer du
+    Pipeline) ;
+  - documenter dans la fiche modèle que les molécules nouvelles sont hors
+    domaine et suivre la performance sur ce sous-groupe.
+
+
+Question 3. Le fichier contient des lignes presque identiques (même
+médicament, codes-barres différents). Quel risque cela fait-il courir à
+un découpage aléatoire entre entraînement et test ? Comment le mesurer ?
+
+Risque : fuite par quasi-doublons. Si une présentation est en train et sa
+jumelle en test, le modèle « reconnaît » la ligne au lieu de généraliser :
+le F1 de test est optimiste et ne reflète pas la performance sur un
+médicament jamais vu.
+Mesures faites :
+  - 1 922 lignes ont un vecteur de variables strictement identique à une
+    autre ligne ; 1 775 lignes partagent DCI, dosage, unité, forme, PPV et
+    cible avec une autre ligne ;
+  - 399 des 1 480 lignes de test (27 %) ont un vecteur identique présent
+    dans le train ; 1 341 lignes de test (91 %) ont une molécule déjà vue
+    en entraînement.
+  - Découpage honnête par groupe (GroupShuffleSplit, groupes = DCI1, 25 %
+    test, graine 42) : toutes les présentations d'une molécule du même
+    côté.
+        découpage aléatoire : logreg 0,664 | knn 0,720 | arbre 0,746 | hgb 0,799
+        découpage par DCI   : logreg 0,602 | knn 0,567 | arbre 0,636 | hgb 0,661
+    Le boosting perd 14 points et passe sous le seuil de 0,75 ; le KNN, qui
+    « mémorise » ses voisins, est le plus touché.
+Conclusion : le 0,80 annoncé mesure surtout la capacité à classer une
+nouvelle présentation d'une molécule CONNUE. Il faut annoncer les deux
+chiffres et choisir le découpage selon l'usage visé (GroupKFold pour une
+validation croisée par molécule).
+
+
+Question 4. Que se serait-il passé, dans une chaîne automatisée, si le
+pipeline refusé s'était terminé avec le code de sortie 0 ?
+
+L'orchestrateur (Prefect, CI GitHub Actions, mlflow run, script
+PowerShell...) ne lit pas les print : il ne regarde que le code de sortie.
+Avec 0, le refus aurait été considéré comme un SUCCÈS :
+  - les étapes suivantes (déploiement, promotion d'alias, notification
+    « nouveau modèle prêt ») se seraient enchaînées ; selon leur
+    écriture elles auraient pu redéployer l'ancien modèle en croyant
+    livrer le nouveau, ou pire promouvoir la dernière version ;
+  - aucune alerte ni réessai : personne n'aurait su que le modèle du jour
+    était sous le seuil (ici logreg à 0,664 < 0,75) ;
+  - le run aurait été affiché FINISHED dans MLflow : seul le tag
+    validation=refuse l'aurait trahi, et personne ne lit les tags d'un
+    run « vert ».
+Le code non nul (sys.exit(1)) rend l'échec visible partout : terminal,
+run FAILED dans MLflow, étape rouge dans la CI, arrêt de la chaîne. C'est
+ce qui transforme une règle de validation en vrai garde-fou.
+
+
+Question 5. Lors du retour arrière, qu'est-ce qui a changé côté serveur
+et qu'est-ce qui n'a pas changé côté application ?
+
+Côté serveur MLflow (registre) : seul le pointeur de l'alias a bougé.
+production est passé de v3 -> v4 (promotion) puis v4 -> v3 (retour
+arrière). C'est une simple écriture dans la table des alias de la base :
+aucun réentraînement, aucune copie d'artefact ; les versions 3 et 4, leurs
+fichiers model.skops, métriques et runs sont restés intacts et immuables.
+Côté application : RIEN n'a changé. Le code charge toujours
+« models:/medicament-generique@production » - la fonction repondre() est la
+même ligne aux trois appels - et le service HTTP utilise la même adresse,
+la même signature (11 doubles) et le même format de requête. Seule la
+réponse « version X répond » a changé (3 -> 4 -> 3).
+Nuance : un serveur « mlflow models serve » déjà démarré a chargé le
+modèle en mémoire au lancement ; pour qu'il suive le retour arrière, il
+faut le redémarrer (ou recharger), sans toucher à son code ni à sa
+configuration. Le retour arrière est donc instantané, réversible et
+traçable.
+
+
+Question 6. Les données datent de 2014. Citez deux raisons concrètes
+pour lesquelles ce modèle se dégraderait sur le référentiel
+d'aujourd'hui, et dites comment vous le détecteriez.
+
+Raison 1 - Dérive des prix (data drift). Le Maroc a révisé les prix des
+médicaments à plusieurs reprises depuis 2014 (décret de fixation des prix,
+baisses successives), et l'inflation a fait évoluer le reste. Les seuils
+appris sur PPV, PH et PRIX_BR ne correspondent plus aux mêmes réalités.
+Raison 2 - Évolution du marché des génériques (concept drift). De
+nombreux brevets ont expiré : des molécules qui n'avaient qu'un princeps
+en 2014 ont aujourd'hui plusieurs génériques ; de nouvelles molécules
+(biothérapies, biosimilaires) sont arrivées sans historique. Les
+variables de groupe (nb_presentations_dci, nb_noms_dci) n'ont plus la même
+distribution et la relation « beaucoup de présentations => générique »
+se modifie. Les règles de remboursement (taux, AMO généralisée) ont aussi
+changé, ce qui touche la variable taux.
+Détection :
+  - comparer la distribution de chaque variable entre 2014 et le nouveau
+    référentiel : test de Kolmogorov-Smirnov ou PSI (Population Stability
+    Index) par variable, avec alerte au-delà d'un seuil (ex. PSI > 0,2) ;
+    outils : Evidently, ou un script lancé par Prefect à chaque nouvelle
+    publication du référentiel ;
+  - suivre la proportion de lignes hors domaine (molécules absentes du
+    référentiel d'entraînement) ;
+  - le nouveau référentiel contient la vraie colonne PRINCEPS_GENERIQUE :
+    recalculer F1, précision et rappel sur ces étiquettes et appliquer la
+    même règle (F1 >= 0,75 lu dans params.yaml). Si le F1 passe sous le
+    seuil, déclencher le pipeline de réentraînement : le nouveau modèle
+    n'entre au registre que s'il passe la validation, puis promotion par
+    alias.
+
+
+#####################################################################
+3. DÉFIS BONUS (mesurés)
+#####################################################################
+- Apport de la variable construite : voir Q2 (hgb 0,695 -> 0,799 avec les
+  variables de groupe ; nb_noms_dci seule apporte +1,1 point au boosting :
+  0,788 sans elle).
+- Découpage plus honnête (GroupShuffleSplit par DCI) : voir Q3 (hgb 0,799
+  -> 0,661).
+- Non réalisés : variable tirée de FORME / PRESENTATION, paramètres -P
+  dans MLproject.

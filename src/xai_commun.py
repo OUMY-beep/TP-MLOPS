@@ -1,7 +1,9 @@
 import joblib, pandas as pd
-from sklearn.model_selection import train_test_split
 m = joblib.load('models/model.pkl')
 df = pd.read_csv('data/transactions.csv')
-X, y = df.drop(columns='fraude'), df['fraude']
-Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.25, random_state=42)
+X = df.drop(columns='fraude')
+train = pd.read_csv('data/prepare/train.csv')
+test = pd.read_csv('data/prepare/test.csv')
+Xtr, ytr = train.drop(columns='fraude'), train['fraude']
+Xte, yte = test.drop(columns='fraude'), test['fraude']
 CAS = pd.DataFrame([{'montant': 1800.0, 'anciennete': 30, 'freq_24h': 4, 'nuit': 1}])

@@ -1,0 +1,1 @@
+{"dataframe_split": {"columns": ["montant", "anciennete", "freq_24h", "nuit"], "data": [[493.42, 4.0, 3.0, 0.0], [684.45, 72.0, 6.0, 0.0], [364.47, 104.0, 4.0, 0.0]]}}

@@ -1,0 +1,10 @@
+preparation:
+  test_size: 0.2
+  random_state: 42
+
+entrainement:
+  n_estimators: 300
+  max_depth: 12
+
+validation:
+  seuil_f1: 0.80

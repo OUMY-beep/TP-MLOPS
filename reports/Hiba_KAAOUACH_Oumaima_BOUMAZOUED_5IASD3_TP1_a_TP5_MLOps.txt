@@ -1,0 +1,695 @@
+=====================================================================
+DÉPLOIEMENT D'APPLICATIONS INTELLIGENTES - MLOps
+Réponses aux questions du compte rendu - TP 1 à TP 5
+=====================================================================
+
+
+#####################################################################
+TP 1 - DÉCOUVRIR LA BOÎTE À OUTILS MLOPS
+#####################################################################
+
+Question 1. Quelle différence faites-vous entre un paramètre et une
+métrique dans MLflow ? Donnez un exemple de chaque.
+---------------------------------------------------------------------
+Un paramètre est une valeur d'entrée, choisie AVANT l'entraînement, qui
+décrit la configuration de l'exécution (hyperparamètres, taille du jeu
+de test, graine aléatoire...). Il est fixé une seule fois et ne change
+pas pendant l'exécution. Exemples : n_estimators = 200, max_depth = 8.
+
+Une métrique est une valeur de sortie, mesurée APRÈS (ou pendant)
+l'entraînement, qui décrit la qualité ou le comportement du résultat.
+Elle est numérique et peut être journalisée plusieurs fois (par étape,
+par époque). Exemple : f1_test = 0,8549.
+
+En résumé : le paramètre est ce que l'on décide, la métrique est ce que
+l'on observe. On compare des exécutions en faisant varier les
+paramètres et en regardant l'effet sur les métriques.
+
+
+Question 2. Deux exécutions ont un F1 très proche mais des durées très
+différentes. Laquelle promouvez-vous, et pourquoi ?
+---------------------------------------------------------------------
+Je promeus l'exécution la plus rapide (et en général la plus légère),
+à condition que l'écart de F1 soit négligeable.
+
+Raisons :
+- Un écart de F1 de quelques millièmes est souvent inférieur au bruit
+  statistique : il n'est pas significatif.
+- Un modèle plus rapide coûte moins cher en calcul, répond avec une
+  latence plus faible en production et se réentraîne plus facilement.
+- Dans les résultats du TP 1, passer de 300 à 500 arbres ne gagne que
+  0,003 de F1 alors que le coût augmente nettement : le gain s'écrase.
+
+Nuance : si le métier exige la meilleure performance possible (par
+exemple une fraude manquée coûte très cher), on peut accepter un modèle
+plus lent. Le choix dépend donc des contraintes de latence, de coût et
+de l'enjeu métier.
+
+
+Question 3. À quoi sert l'alias production plutôt que le numéro de
+version dans le code du service d'inférence ?
+---------------------------------------------------------------------
+L'alias est une étiquette mobile qui pointe vers une version. Le code du
+service charge « models:/fraude-tp1@production » et ne connaît ni le
+chemin du fichier, ni le numéro de version.
+
+Avantages :
+- Pour changer le modèle servi, on déplace l'alias dans le registre : on
+  ne modifie, ne reconstruit et ne redéploie pas le code du service.
+- Le retour arrière est immédiat : on repointe l'alias vers l'ancienne
+  version.
+- Le code reste stable et indépendant du cycle de vie des modèles
+  (séparation entre l'équipe qui entraîne et celle qui sert).
+
+
+Question 4. Que contient exactement le fichier .dvc, et pourquoi Git ne
+doit-il pas suivre le CSV lui-même ?
+---------------------------------------------------------------------
+Le fichier .dvc est un petit fichier texte (environ 97 octets) qui sert
+de pointeur. Il contient :
+- l'empreinte md5 du fichier de données (md5),
+- sa taille en octets (size),
+- l'algorithme de hachage (hash),
+- son chemin (path).
+
+Git ne doit pas suivre le CSV lui-même parce que :
+- Git est conçu pour du texte de petite taille. Des fichiers de données
+  volumineux ou binaires alourdissent le dépôt, car chaque version est
+  conservée dans l'historique pour toujours.
+- Le clonage et les opérations deviennent lents.
+- Avec DVC, Git versionne seulement le pointeur léger, et les données
+  réelles sont stockées dans un stockage dédié (cache, remote). On
+  obtient quand même un lien exact entre une version du code et une
+  version des données.
+
+
+Question 5. Citez deux informations qu'il faudrait journaliser en plus
+pour qu'une exécution soit vraiment reproductible.
+---------------------------------------------------------------------
+1. La version du code : le hash du commit Git (et l'état du dépôt :
+   modifications non commitées ou non).
+2. La version des données : l'empreinte du jeu de données (hash DVC ou
+   md5 du CSV).
+
+Informations complémentaires utiles : les versions des bibliothèques
+(requirements.txt / conda.yaml, version de Python et de scikit-learn),
+les graines aléatoires (random_state, y compris celle du découpage) et
+l'environnement matériel ou système.
+
+
+
+#####################################################################
+TP 2 - METTRE EN ŒUVRE UN PIPELINE MLOPS SIMPLE
+#####################################################################
+
+Question 1. Pourquoi l'étape d'entraînement ne doit-elle jamais refaire
+elle-même le découpage train / test ?
+---------------------------------------------------------------------
+- Pour garantir que l'évaluation porte toujours sur les mêmes lignes :
+  la préparation produit train.csv et test.csv une seule fois, et toutes
+  les étapes suivantes les réutilisent. Les résultats sont ainsi
+  comparables d'une exécution à l'autre.
+- Pour éviter les fuites de données (data leakage) : si l'entraînement
+  redécoupe, un changement de graine ou de paramètre peut faire passer
+  des lignes de test dans le train.
+- Pour respecter le principe de responsabilité unique : chaque étape a
+  une entrée et une sortie claires, ce qui permet de la tester
+  isolément et de la relancer seule (par exemple, si seuls les
+  hyperparamètres changent, on ne refait pas la préparation).
+
+
+Question 2. Quel intérêt y a-t-il à structurer les exécutions en parent
+et enfants plutôt qu'en une seule ?
+---------------------------------------------------------------------
+- Lisibilité : l'exécution parente représente le pipeline complet
+  (paramètres globaux, métriques finales, statut accepté ou refusé), et
+  chaque enfant représente une étape (préparer, entraîner, évaluer).
+- Diagnostic : en cas d'échec, on voit immédiatement quelle étape a
+  échoué, avec sa durée et ses journaux propres.
+- Mesure : on peut comparer la durée et le coût de chaque étape et
+  repérer les goulots d'étranglement.
+- Regroupement : tout ce qui appartient à une même tentative de
+  pipeline est rattaché au même parent, ce qui évite de mélanger les
+  exécutions dans l'interface.
+
+
+Question 3. Le seuil de validation est fixé à 0,82. Comment le
+choisiriez-vous dans un vrai projet ?
+---------------------------------------------------------------------
+Je ne le fixerais pas arbitrairement, mais à partir de plusieurs
+éléments :
+- Le besoin métier : coût d'une fraude manquée et d'une fausse alerte,
+  niveau de performance minimum acceptable pour l'équipe qui traite les
+  alertes.
+- Une référence : la performance d'un modèle de base simple et surtout
+  celle du modèle actuellement en production (le nouveau modèle ne doit
+  pas être moins bon que lui).
+- La variabilité : estimer l'incertitude de la métrique (validation
+  croisée, intervalle de confiance) et fixer le seuil avec une marge
+  sous la performance attendue, pour que la règle ne bloque pas à cause
+  du bruit.
+- La mesure sur un jeu de test représentatif, éventuellement complété
+  par des seuils sur d'autres métriques (rappel, précision, latence).
+- Une révision régulière du seuil, car les données et les besoins
+  évoluent.
+
+
+Question 4. Que se passe-t-il si deux étudiants lancent le pipeline
+avec des params.yaml différents sans le versionner ?
+---------------------------------------------------------------------
+Les deux obtiennent des résultats différents sans pouvoir expliquer
+pourquoi : le pipeline n'est plus reproductible. Concrètement :
+- Impossible de savoir quel réglage a produit quel modèle si les
+  paramètres ne sont pas conservés avec l'exécution.
+- Les comparaisons de métriques perdent leur sens (on compare des
+  configurations différentes sans le savoir).
+- Un modèle peut être accepté chez l'un et refusé chez l'autre (seuil
+  ou profondeur différents).
+- Les erreurs de type « ça marche chez moi » se multiplient.
+
+Remède : versionner params.yaml dans Git, journaliser les paramètres
+dans MLflow (ce que fait le pipeline avec log_params) et lier chaque
+exécution au commit correspondant.
+
+
+Question 5. Quelle étape du pipeline serait la plus coûteuse sur un vrai
+jeu de données, et que cela implique-t-il ?
+---------------------------------------------------------------------
+L'étape d'entraînement, en général. Sur un vrai jeu de données
+volumineux, elle peut durer des heures et mobiliser beaucoup de calcul
+(CPU, GPU, mémoire). La préparation peut aussi être coûteuse si les
+données sont très volumineuses.
+
+Implications :
+- Il ne faut pas relancer cette étape inutilement : on utilise un
+  système de cache qui ne réexécute une étape que si ses entrées
+  (données, code, paramètres) ont changé (par exemple DVC).
+- Il faut séparer clairement les étapes, pour ne relancer que celles
+  qui sont concernées par un changement.
+- Il faut prévoir des ressources adaptées (machines dédiées, GPU, cloud),
+  suivre les coûts et la durée de chaque étape, et optimiser (échantillonnage
+  pendant la mise au point, entraînement incrémental).
+- Il faut sauvegarder les artefacts intermédiaires pour reprendre après
+  une panne.
+
+
+Question 6. Avec stratify=df['fraude'], le F1 passe de 0,8636 à 0,7849.
+Le modèle est-il devenu moins bon ? Que mesure-t-on réellement ?
+---------------------------------------------------------------------
+Non, le modèle n'est pas nécessairement devenu moins bon. Ce qui a
+changé, c'est le découpage : avec la stratification, les lignes du jeu
+de test ne sont plus les mêmes qu'avec le découpage simple. On ne mesure
+donc pas le même modèle sur le même jeu de test : on mesure la
+performance sur un autre échantillon.
+
+Ce que l'on mesure réellement :
+- Le F1 est une estimation de la performance sur un échantillon
+  particulier. Avec seulement 1250 lignes de test et environ 140
+  fraudes, cette estimation est bruitée : quelques fraudes de plus ou de
+  moins bien classées suffisent à déplacer sensiblement le F1.
+- La stratification (même proportion de fraudes dans train et test) est
+  une bonne pratique sur des classes déséquilibrées, mais elle rend le
+  résultat non comparable avec les TP précédents.
+- Pour comparer correctement deux configurations, il faut les évaluer
+  sur le même jeu de test (c'est la raison de la correction apportée à
+  la fiche), ou utiliser une validation croisée avec un intervalle de
+  confiance pour juger si l'écart est significatif.
+
+
+
+#####################################################################
+TP 3 - ENREGISTRER MODÈLES ET ARTEFACTS DANS MLFLOW
+#####################################################################
+
+Question 1. Citez trois éléments contenus dans le dossier model en plus
+du fichier sérialisé, et leur utilité.
+---------------------------------------------------------------------
+1. MLmodel : fichier de description du modèle. Il indique les flavors
+   (python_function, sklearn), la signature (nom et type des colonnes
+   d'entrée et de sortie), la version de MLflow et l'exemple d'entrée.
+   Il permet de charger et de servir le modèle sans deviner son format.
+2. conda.yaml (et python_env.yaml) : description de l'environnement
+   d'exécution (version de Python et dépendances). Il permet de
+   recréer un environnement compatible.
+3. requirements.txt : liste des bibliothèques Python avec leurs
+   versions (scikit-learn, pandas, etc.), pour installer exactement les
+   dépendances nécessaires avec pip.
+
+(On peut aussi citer python_env.yaml comme élément distinct, ainsi que
+input_example.json quand un exemple d'entrée est fourni.)
+
+
+Question 2. Quelle est la différence entre une version et un alias ?
+Pourquoi le service d'inférence utilise-t-il un alias ?
+---------------------------------------------------------------------
+Une version est un numéro attribué automatiquement à chaque
+enregistrement du modèle dans le registre (1, 2, 3...). Elle est
+immuable : la version 2 désigne toujours le même modèle.
+
+Un alias est une étiquette nommée et mobile (staging, production) qui
+pointe vers une version donnée et que l'on peut déplacer à tout moment.
+
+Le service d'inférence utilise un alias parce que :
+- il charge « models:/fraude@production » sans connaître le numéro de
+  version ;
+- pour changer de modèle ou revenir en arrière, il suffit de déplacer
+  l'alias : aucun code à modifier, aucune reconstruction, aucun
+  redéploiement ;
+- la gestion du cycle de vie des modèles (promotion, retour arrière)
+  est découplée du code applicatif.
+
+
+Question 3. Vous devez expliquer une décision prise il y a six mois.
+Quelles informations journalisées mobilisez-vous ?
+---------------------------------------------------------------------
+- Les paramètres de l'exécution (n_estimators, max_depth) : comment le
+  modèle a été configuré.
+- Les métriques (F1, précision, rappel, ROC AUC) : pourquoi ce modèle a
+  été jugé meilleur que les autres.
+- Les tags : auteur, commit Git, version du jeu de données : qui a
+  décidé, avec quel code et quelles données.
+- Les artefacts : matrice de confusion, importances des variables :
+  comment le modèle se comportait.
+- La description de la version dans le registre (par exemple « validée
+  par le métier le 12/03 ») et l'historique des alias : qui a promu le
+  modèle, quand et pourquoi.
+- Le modèle packagé avec sa signature et son environnement : de quoi
+  rejouer le modèle tel qu'il était.
+
+
+Question 4. Pourquoi journaliser le commit Git et la version du jeu de
+données comme tags de l'exécution ?
+---------------------------------------------------------------------
+Parce qu'un modèle est le résultat de trois éléments : du code, des
+données et des paramètres. Journaliser le commit et la version des
+données permet :
+- la traçabilité : retrouver exactement quel code et quelles données
+  ont produit ce modèle ;
+- la reproductibilité : rejouer l'exécution dans les mêmes conditions
+  (git checkout du commit, récupération de la version des données avec
+  DVC) ;
+- l'audit et le diagnostic : comprendre une régression ou un écart de
+  comportement en identifiant ce qui a changé entre deux versions ;
+- la conformité : pouvoir justifier une décision automatisée.
+
+
+Question 5. Quel est l'intérêt de la signature du modèle pour l'équipe
+qui développera l'API au TP 10 ?
+---------------------------------------------------------------------
+La signature décrit le contrat d'entrée et de sortie du modèle : noms,
+types et ordre des colonnes attendues (montant, anciennete, freq_24h,
+nuit) et type de la prédiction. Pour l'équipe API :
+- elle sait précisément quel format de données envoyer, sans lire le
+  code d'entraînement ;
+- le service valide automatiquement les requêtes et renvoie une erreur
+  explicite (colonnes manquantes ou de mauvais type) au lieu d'un
+  message incompréhensible plus loin dans le traitement ;
+- elle peut écrire la documentation de l'API et les tests à partir de
+  la signature ;
+- tout changement de format entre deux versions du modèle devient
+  visible, ce qui limite les ruptures de compatibilité.
+
+
+
+#####################################################################
+TP 4 - VERSIONNER DONNÉES ET EXPÉRIMENTATIONS AVEC DVC
+#####################################################################
+
+Question 1. Pourquoi la taille du dépôt .git ne redescend-elle pas
+après suppression du gros fichier ?
+---------------------------------------------------------------------
+Git stocke chaque version de chaque fichier committé sous forme d'objet
+compressé dans son répertoire .git/objects. Supprimer le fichier du
+répertoire de travail, ou annuler le commit avec « git reset --hard »,
+ne supprime pas cet objet de la base : il reste dans le stockage
+interne (et dans le reflog) jusqu'à un éventuel nettoyage explicite
+(git gc après expiration du reflog). Si le commit avait été poussé, il
+resterait dans l'historique du dépôt distant, et chaque collègue qui
+clone le dépôt téléchargerait ce fichier, pour toujours.
+
+Conséquence : Git n'est pas adapté aux fichiers volumineux ou binaires.
+Une erreur de ce type alourdit durablement le dépôt, d'où l'intérêt
+de DVC, qui ne fait entrer dans Git qu'un petit pointeur.
+
+
+Question 2. Que contient le fichier .dvc, et où se trouvent réellement
+les données ?
+---------------------------------------------------------------------
+Le fichier .dvc est un pointeur texte d'environ 97 octets. Il contient
+l'empreinte md5 du fichier, sa taille (80901 octets), l'algorithme de
+hachage et le chemin du fichier. C'est lui que Git versionne.
+
+Les données réelles se trouvent :
+- dans le cache local de DVC (dossier .dvc/cache), indexées par leur
+  empreinte ;
+- dans le stockage distant (remote), ici le dossier C:\dvcstore, après
+  un « dvc push » ;
+- dans le répertoire de travail (data/transactions.csv), mais ce
+  fichier est ignoré par Git (ajouté à data/.gitignore).
+
+Pour retrouver les données, on lit l'empreinte dans le pointeur et DVC
+va chercher le contenu correspondant dans le cache ou le remote.
+
+
+Question 3. Un collègue lance git checkout v1 mais oublie dvc checkout.
+Que risque-t-il concrètement ?
+---------------------------------------------------------------------
+Git restaure le code et le pointeur .dvc de la version v1, mais le
+fichier de données du répertoire de travail reste celui de la version
+courante (v2). Le code et les données sont donc incohérents :
+- les résultats obtenus mélangent le code de v1 et les données de v2,
+  sans aucun message d'erreur : ils sont faux ou non reproductibles ;
+- il peut croire avoir reproduit la version v1 alors que ce n'est pas
+  le cas ;
+- s'il refait ensuite « dvc add » et un commit, il peut écraser le
+  pointeur avec une empreinte erronée.
+
+Règle : git checkout et dvc checkout vont toujours par paire. La
+commande « dvc status » permet de repérer l'écart.
+
+
+Question 4. Vous modifiez uniquement max_depth. Pourquoi l'étape de
+préparation n'est-elle pas rejouée ?
+---------------------------------------------------------------------
+DVC calcule l'empreinte de toutes les dépendances de chaque étape
+(scripts, données, paramètres déclarés) et la compare à celle
+enregistrée dans dvc.lock. L'étape « preparer » ne déclare comme
+paramètre que preparation.test_size, et ses dépendances
+(src/preparer.py, data/transactions.csv) n'ont pas changé : son
+empreinte est identique, elle est donc ignorée (« didn't change,
+skipping »).
+
+max_depth appartient au groupe entrainement : seule l'étape
+« entrainer » est impactée, puis « evaluer » car son entrée
+models/model.pkl a changé. DVC ne rejoue donc que la partie du graphe
+touchée par le changement, ce qui économise du temps de calcul.
+
+Remarque : cette finesse vient du fait que les paramètres sont déclarés
+clé par clé dans dvc.yaml, et non pour tout le fichier params.yaml.
+
+
+Question 5. DVC et MLflow se recouvrent-ils ? Précisez ce que chacun
+apporte et pourquoi on utilise les deux.
+---------------------------------------------------------------------
+Il y a un léger recouvrement (les deux savent suivre des paramètres et
+des métriques, et comparer des expériences), mais leurs rôles
+principaux sont différents.
+
+DVC apporte :
+- le versionnement des données et des gros fichiers, liés à Git ;
+- la description du pipeline (dvc.yaml), le cache et la reproduction
+  sélective des étapes ;
+- le stockage distant des données et la restauration d'un état
+  cohérent code + données.
+
+MLflow apporte :
+- le suivi des exécutions avec une interface web de comparaison ;
+- les artefacts, la signature et l'environnement du modèle ;
+- le registre de modèles avec versions et alias, et le service du
+  modèle.
+
+On utilise les deux car ils sont complémentaires : DVC garantit la
+reproductibilité des données et du pipeline, MLflow gère la vie des
+modèles et la traçabilité des résultats. On les relie en journalisant
+dans MLflow le commit Git et l'empreinte des données (DVC).
+
+
+
+#####################################################################
+TP 5 - EXPLORER LES PLATEFORMES AUTOML ET LOW-CODE
+#####################################################################
+
+Question 1. Dans Orange, le kNN obtient 0,904 d'exactitude (CA) mais
+0,478 de F1. Expliquez cet écart, puis pourquoi la normalisation le
+fait passer à 0,780.
+---------------------------------------------------------------------
+Écart CA / F1 : seules 11 % des transactions sont des fraudes. Un
+modèle qui répond toujours « pas de fraude » obtient déjà 0,886
+d'exactitude. Les 0,904 du kNN ne valent donc guère mieux que ce
+modèle trivial : l'exactitude est dominée par la classe majoritaire.
+Le F1 de la classe fraude, lui, combine précision (0,625) et rappel
+(0,387) sur la seule classe qui compte : le kNN rate environ six
+fraudes sur dix, d'où un F1 de 0,478.
+
+Effet de la normalisation : le kNN classe une transaction d'après ses
+voisins les plus proches, calculés avec une distance euclidienne. Sans
+normalisation, la colonne montant (de l'ordre de centaines de dirhams)
+a une échelle bien plus grande que anciennete (0 à 120), freq_24h
+(environ 1 à 10) et nuit (0 ou 1). Elle écrase les autres dans le
+calcul de la distance : les voisins sont choisis presque uniquement
+sur le montant. Après standardisation (moyenne 0, variance 1), chaque
+variable pèse autant, les voisins sont pertinents, et le F1 passe de
+0,478 à 0,780 (AUC de 0,825 à 0,964).
+
+
+Question 2. Sans « Replicable training », le F1 de la forêt aléatoire
+change d'une exécution à l'autre. Pourquoi est-ce un problème en MLOps ?
+Citez le réglage équivalent dans KNIME et dans scikit-learn / FLAML.
+---------------------------------------------------------------------
+Pourquoi c'est un problème :
+- Reproductibilité : le même workflow ne redonne pas le même modèle ;
+  on ne peut pas rejouer une exécution ni vérifier un résultat annoncé.
+- Comparaison : on ne sait plus si une amélioration vient d'un vrai
+  changement (hyperparamètre, données) ou du simple hasard. Dans le
+  TP, le F1 est passé de 0,806 à 0,821 entre deux exécutions
+  identiques, un écart du même ordre que ceux que l'on cherche à
+  mesurer.
+- Validation automatique : un seuil d'acceptation (comme dans le
+  pipeline du TP 2) pourrait accepter ou refuser le même modèle selon
+  le tirage.
+- Audit et débogage : impossible de reconstruire le modèle d'une
+  version passée.
+
+Réglages équivalents :
+- KNIME : « Use static random seed » dans Random Forest Learner (et
+  graine fixe, par exemple 42, dans Table Partitioner).
+- scikit-learn : random_state=42 (dans le modèle et dans
+  train_test_split).
+- FLAML : le paramètre seed de fit(), ainsi que random_state pour le
+  découpage. Attention : comme la recherche est limitée par un budget
+  en secondes, deux exécutions peuvent encore diverger si la machine
+  est plus ou moins rapide ; un budget en nombre d'essais (max_iter)
+  est plus reproductible.
+
+
+Question 3. Matrice du Gradient Boosting (Orange) : 29 fraudes
+manquées, 15 fausses alertes. Laquelle de ces erreurs coûte le plus
+cher à une banque ? Quel réglage permettrait de déplacer l'équilibre ?
+---------------------------------------------------------------------
+La fraude manquée (faux négatif) coûte le plus cher. En reprenant les
+coûts du défi 2 du TP 2 (1 000 MAD par fraude manquée, 50 MAD par
+fausse alerte) : 29 x 1000 = 29 000 MAD contre 15 x 50 = 750 MAD, soit
+environ 39 fois plus pour les fraudes manquées.
+
+Réglages pour déplacer l'équilibre :
+- Abaisser le seuil de décision sur la probabilité de fraude (en
+  dessous de 0,5) : on détecte plus de fraudes (le rappel augmente),
+  au prix de plus de fausses alertes (la précision baisse). On choisit
+  le seuil qui minimise le coût total, comme dans le défi 2.
+- Pondérer les classes (class_weight) ou rééchantillonner à
+  l'entraînement pour pénaliser davantage les fraudes manquées.
+- Dans Orange : le widget ROC Analysis permet de saisir les coûts et
+  de lire le seuil optimal ; le widget Predictions donne la
+  probabilité de chaque transaction.
+
+Contrepartie : plus de fausses alertes signifie plus de travail pour
+l'équipe qui traite les alertes.
+
+
+Question 4. Pourquoi KNIME exige-t-il le nœud Number to String ? Quel
+est le geste équivalent dans Orange, et que se passe-t-il si on
+l'oublie ?
+---------------------------------------------------------------------
+Les nœuds d'apprentissage de classification de KNIME exigent une
+colonne cible nominale (des catégories). La colonne fraude, lue comme
+nombre entier, est vue comme une quantité : elle n'apparaît pas dans la
+liste « Target column » et le nœud reste en feu rouge. Number to
+String convertit les valeurs 0 et 1 en chaînes « 0 » et « 1 ».
+
+Geste équivalent dans Orange : dans le widget File, mettre le rôle
+(Role) de la colonne fraude sur « target » et son type sur
+« categorical ».
+
+Si on l'oublie dans Orange : fraude reste numérique, Orange passe en
+régression au lieu de classification. Test and Score affiche alors
+MSE et RMSE au lieu de F1, et les métriques de classification sont
+indisponibles. L'erreur est silencieuse : aucun message ne bloque, on
+obtient simplement des résultats d'un autre type de problème. C'est un
+des pièges des outils low-code, qui ne signalent pas toujours ce
+genre d'erreur de cible.
+
+
+Question 5. Comparez le composant AutoML de KNIME et FLAML : qu'est-ce
+qui est automatisé, qu'est-ce qui reste à votre charge, et quelle trace
+de la recherche chacun laisse-t-il ?
+---------------------------------------------------------------------
+FLAML
+- Automatisé : le choix de la famille de modèles (lgbm, rf, xgboost,
+  extra_tree, lrl1...) et la recherche des hyperparamètres, dans le
+  budget de temps donné, selon la métrique choisie (F1).
+- À ma charge : le chargement et le nettoyage des données, le découpage
+  train / test, le choix de la métrique et du budget, l'évaluation
+  finale sur le jeu de test, l'enregistrement et le déploiement.
+- Trace : le fichier journal reports/flaml.log (une ligne par essai),
+  best_config, estimator_list et best_config_train_time, plus les
+  exécutions journalisées dans MLflow. Trace complète, scriptée,
+  versionnable.
+
+Composant AutoML de KNIME
+- Automatisé : le prétraitement des données, le découpage (80 % /
+  20 % stratifié), l'entraînement de plusieurs familles de modèles
+  avec optimisation des paramètres par validation croisée, la
+  sélection du meilleur modèle et la production d'un workflow de
+  déploiement (prétraitement + modèle).
+- À ma charge : le choix de la cible, de la classe positive et de la
+  métrique, la sélection des modèles à inclure, l'installation des
+  extensions, l'interprétation du classement, le contrôle des pièges
+  (fuite de données, déséquilibre) et la mise en service.
+- Trace : la vue du composant (modèle retenu, scores, classement des
+  autres) et le workflow exporté (.knwf). Plus visuelle mais moins
+  détaillée et moins facile à automatiser ou à comparer que le journal
+  d'essais de FLAML.
+
+
+Question 6. Comment versionneriez-vous fraude-tp5.ows, tp5-fraude.knwf
+et fraude-gb.pkcls (TP 4 et 4 bis) ? Que manque-t-il à Orange et à
+KNIME Analytics Platform pour servir le modèle en production ?
+---------------------------------------------------------------------
+Versionnement :
+- fraude-tp5.ows : fichier texte (XML) décrivant widgets, liens et
+  réglages. Il va directement dans Git, avec des différences lisibles
+  d'une version à l'autre.
+- tp5-fraude.knwf : archive binaire (zip) du workflow KNIME. Elle va
+  sous DVC (dvc add), avec le pointeur .dvc dans Git. Alternative :
+  versionner le dossier du workflow décompressé dans Git, en excluant
+  les fichiers de données et les résultats intermédiaires.
+- fraude-gb.pkcls : modèle sérialisé binaire (environ 320 Ko). Il va
+  sous DVC (dvc add models/fraude-gb.pkcls) ou est enregistré comme
+  artefact dans MLflow, avec un tag git/commit et la version des
+  données.
+Dans tous les cas, on étiquette (git tag) pour relier workflow, modèle
+et données.
+
+Ce qui manque pour la production :
+- Orange s'arrête au fichier .pkcls : il n'a ni service de prédiction,
+  ni registre de modèles, ni planification, ni supervision. Il faut du
+  code Python (par exemple une API qui charge le modèle avec Orange)
+  pour le servir.
+- KNIME Analytics Platform (gratuit) construit et exécute les
+  workflows sur le poste. Exposer le workflow de déploiement comme
+  service REST, le planifier, gérer ses versions et les droits d'accès
+  relève de KNIME Business Hub, l'offre serveur payante.
+- Dans les deux cas : pas de registre avec alias, pas de supervision
+  du modèle en production, pas d'intégration native à une chaîne
+  CI/CD.
+
+
+Question 7. Le réglage manuel (0,8669) et FLAML (0,8636) battent
+Orange et KNIME sur ce jeu. Cela remet-il en cause l'intérêt du
+low-code ? Pour quel public et quel usage le recommanderiez-vous ?
+---------------------------------------------------------------------
+Non, pas vraiment :
+- Les écarts sont faibles (environ 0,03 de F1 pour le Gradient
+  Boosting d'Orange : 0,837 contre 0,8669) et les protocoles ne sont
+  pas identiques (découpage stratifié contre non stratifié). Avec
+  seulement 142 fraudes dans le test, quelques cas de plus ou de moins
+  déplacent le F1 : un écart de un ou deux centièmes n'est pas
+  significatif.
+- Le jeu de données est synthétique et simple : sur un cas aussi
+  facile, tous les outils arrivent à un niveau comparable. La qualité
+  du modèle n'est pas le seul critère : temps humain, explicabilité,
+  coût, export et maintenance comptent aussi.
+- Les outils low-code produisent en quelques minutes une base de
+  référence solide, sans programmation, avec un workflow visuel
+  lisible.
+
+Public et usages recommandés :
+- analystes métier, experts du domaine, étudiants et équipes sans
+  compétence en programmation ;
+- exploration des données, prototypes et preuves de concept, premières
+  comparaisons d'algorithmes, pédagogie, communication avec le métier.
+
+Limites : moins de contrôle fin, versionnement et comparaison plus
+difficiles, reproductibilité à surveiller, mise en production et
+automatisation limitées (CI/CD, supervision). Pour un modèle de
+production maintenu dans la durée, une chaîne en code (DVC + MLflow +
+pipeline) reste préférable. Une approche mixte est souvent la plus
+efficace : prototyper en low-code, industrialiser en code.
+
+
+---------------------------------------------------------------------
+Commentaire du tableau comparatif (étape 11) - exemple en cinq lignes
+---------------------------------------------------------------------
+(À adapter avec vos propres mesures de temps et de F1.)
+- Manuel (TP 3) : meilleur F1 (0,8669), contrôle et explicabilité
+  totaux ; à choisir pour un modèle de production maintenu dans la
+  durée, au prix d'un temps humain élevé.
+- FLAML : quasiment le même F1 (0,8636) en une minute de calcul ; à
+  choisir pour obtenir vite une bonne base ou un point de comparaison,
+  avec une trace complète des essais.
+- Orange (Gradient Boosting) : F1 de 0,837, aucun code, très pédagogique
+  et visuel ; à choisir pour explorer, enseigner ou prototyper avec des
+  utilisateurs métier. Export limité au fichier .pkcls.
+- KNIME, meilleur modèle : même logique qu'Orange, avec un workflow plus
+  structuré et exécutable en lot ; adapté à des analystes qui veulent
+  des traitements reproductibles sans code.
+- KNIME, composant AutoML : automatise prétraitement, choix du modèle et
+  réglage, avec un workflow de déploiement ; adapté à un utilisateur
+  non programmeur, mais plus lent, plus lourd à installer, et mise en
+  service payante (Business Hub).
+
+
+
+#####################################################################
+REMARQUES SUR LES FICHES (points à connaître avant de lancer les TP)
+#####################################################################
+
+- TP 3, étape 1 : la boucle « for p in '200 8' '300 12' '500 16'; do ...;
+  done » est de la syntaxe bash. Sous PowerShell, utiliser plutôt :
+      foreach ($p in '200 8', '300 12', '500 16') {
+          $a = $p -split ' '
+          python src/train_complet.py $a[0] $a[1]
+      }
+  Le dossier reports doit aussi exister (TP 2 l'a créé).
+
+- TP 3, étape 5 : le résultat attendu affiche « servi : [1] » deux fois
+  car la transaction de test est clairement suspecte dans les deux
+  versions. Ce qui compte est que le code du client n'a pas changé.
+
+- TP 3, étape 7 : le code de la fiche est identique à celui de l'étape 6
+  (requête valide). Pour provoquer l'erreur de signature, retirer une
+  colonne de la requête, par exemple :
+      @{ montant = 8500; anciennete = 3 }
+
+- TP 3, livrables : la fiche parle d'un appel « curl ». Sous PowerShell,
+  on utilise Invoke-RestMethod (ou curl.exe), une capture de l'appel
+  réussi et de l'appel invalide suffit.
+
+- TP 3, installation : le dossier models doit être présent et DVC est
+  déjà initialisé au TP 1 ; si « dvc init » signale que DVC est déjà
+  initialisé, passer à la commande suivante.
+
+- TP 4, étape 1 : « rm -f data/gros.csv » n'est pas valable en
+  PowerShell (le paramètre -f y est ambigu). Utiliser :
+      Remove-Item data/gros.csv -Force
+  Les sorties attendues « 32M data/gros.csv » sont au format Linux ;
+  la commande PowerShell affiche la taille en Mo.
+
+- TP 4, installation : « dvc init » a déjà été exécuté au TP 1 et au
+  TP 3. S'il signale que DVC existe déjà, passer à la commande
+  suivante (ou utiliser « dvc init --force » en connaissance de cause).
+
+- TP 4, étape 5 : écrire dvc.yaml avec -Encoding ascii comme dans les
+  autres TP, pour éviter le marqueur invisible (BOM) ajouté par
+  PowerShell 5.1.
+
+- TP 4, étape 8 : « git add . » ajouterait aussi .venv, mlflow.db et
+  mlartifacts. Créer d'abord un fichier .gitignore contenant par
+  exemple : .venv/, mlflow.db, mlartifacts/, __pycache__/.
+
+- TP 5, étape 2 : dans src/automl.py, les lignes sous « with
+  mlflow.start_run(...): » doivent être indentées (l'indentation a pu
+  disparaître au copier-coller depuis le PDF).
+
+- TP 5, étape 3 : « wc -l reports/flaml.log » est une commande Linux.
+  Sous PowerShell : (Get-Content reports/flaml.log).Count

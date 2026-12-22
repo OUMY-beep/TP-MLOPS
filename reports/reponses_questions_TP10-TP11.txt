@@ -1,0 +1,46 @@
+REPONSES AUX QUESTIONS DES TP 10 ET 11
+
+TP 10 — Construire, déployer et sécuriser l'API REST
+---------------------------------------------------
+
+1. FastAPI renvoie 422 pour une entrée invalide et indique qu'elle doit être corrigée. C'est plus utile au développeur client qu'un 500 générique, qui indique une erreur interne du serveur sans fournir un contrat de validation.
+
+2. 404 signifie que la route n'existe pas; 405 signifie que la route existe mais n'accepte pas cette méthode HTTP; 422 signifie que la requête est comprise mais que ses données ne respectent pas le schéma attendu.
+
+3. Les deux médianes de l'étape 6 doivent être mesurées : service normal = ____ ms; version lente = ____ ms; rapport = médiane lente / médiane normale = ____. Les tests fonctionnels vérifient les réponses et les statuts, pas nécessairement le temps de réponse. Un test de performance/latence avec un seuil (idéalement aussi p95) aurait détecté la régression.
+
+4. Les deux débits de l'étape 7 doivent être mesurés : normal = ____ requêtes/s; avec deux workers = ____ requêtes/s. Une limite en mémoire locale à chaque worker n'est pas une limite globale : deux processus peuvent chacun accepter jusqu'à 60 requêtes/minute, et la répartition des requêtes est indépendante. Il faut un stockage/limiteur partagé pour une limite globale exacte.
+
+5. Une clé aléatoire de 43 caractères est difficile à deviner, mais en HTTP elle transite en clair et peut être interceptée. Il faut toujours combiner l'authentification par clé avec HTTPS/TLS.
+
+6. Limiter également les échecs d'authentification par adresse IP et/ou identité, ajouter un délai progressif, surveiller les tentatives et éventuellement mettre en place une protection anti-automatisation. La limitation doit être partagée entre les workers et conçue sans permettre facilement un déni de service par verrouillage d'un utilisateur.
+
+7. .gitignore empêche l'ajout accidentel du fichier .env au dépôt; .dockerignore l'exclut du contexte de construction et donc de l'image. En production, utiliser un gestionnaire de secrets ou le mécanisme de secrets de la plateforme d'orchestration, avec accès minimal et rotation.
+
+8. Une probabilité calculée sur nuit=7 paraît être un résultat valide alors que l'entrée ne respecte pas le domaine. Elle peut provoquer silencieusement une décision incorrecte; une erreur 500 bloque au moins la décision et rend la panne visible. Il faut valider les bornes et refuser l'entrée invalide.
+
+9.L’API doit assurer une validation stricte, une authentification par clé, une limitation du débit, des entrées, des erreurs génériques et une journalisation sécurisée avec identifiant unique (X-Request-ID).\
+Le déploiement doit garantir HTTPS, la protection des secrets, l’isolation réseau, des conteneurs non privilégiés, des ressources maîtrisées, des mises à jour régulières et une supervision continue.
+
+TP 11 — Applications web et mobile
+----------------------------------
+
+1. Le modèle reçoit des nombres et ne connaît pas nécessairement les contraintes métier; il peut donc calculer une probabilité pour un montant négatif. Il faut valider à l'interface, dans le formulaire serveur et dans le schéma de l'API, et faire respecter les mêmes bornes à ces différents niveaux.
+
+2. Flask charge directement le fichier du modèle : c'est simple et évite un appel réseau supplémentaire, mais chaque déploiement web doit recevoir la nouvelle version et ses dépendances. Django appelle l'API : le modèle est centralisé et peut être mis à jour côté service sans republier le site, mais l'application dépend du réseau et de la disponibilité de l'API. Dans les deux cas, il faut contrôler versions et contrat.
+
+3. models.py décrit les données persistées; forms.py valide et transforme les saisies; views.py traite la requête et construit la réponse; urls.py relie les routes aux vues; admin.py configure l'administration. La base peut garder les objets métier ou l'historique nécessaire au site, tandis que le journal API doit rester opérationnel et minimiser les données sensibles. On ne stocke que ce qui est nécessaire, avec durée de conservation et accès contrôlés.
+
+4. Le navigateur applique la politique de même origine : une page sur les ports 8081/8082 qui appelle l'API sur un autre port doit recevoir l'autorisation CORS. Django effectue un appel serveur-à-serveur et une application native n'est pas soumise à la politique CORS du navigateur. Pour la page du port 8090, ajouter explicitement son origine exacte à la liste autorisée, après validation.
+
+5. Dans l'émulateur Android, localhost désigne l'émulateur lui-même, pas l'ordinateur hôte. 10.0.2.2 est l'adresse spéciale permettant à l'émulateur Android d'accéder à l'hôte; elle n'est pas l'adresse à utiliser depuis Chrome sur le poste. kIsWeb permet de sélectionner l'URL destinée au navigateur (localhost) ou à l'émulateur. Sur un vrai téléphone, utiliser l'adresse IP LAN ou le nom DNS de l'ordinateur/serveur accessible depuis le téléphone.
+
+6. Tester le service séparément permet de vérifier le contrat HTTP, l'encodage JSON, les statuts et les erreurs sans dépendre de l'interface. Sans délai d'attente, le cas d'un service qui ne répond pas peut rester bloqué indéfiniment et immobiliser l'écran.
+
+7. Les quatre états sont : état initial (aucun résultat), chargement, résultat (fraude probable ou transaction normale) et erreur. Le bouton est désactivé pendant l'appel pour éviter les doubles requêtes, les résultats concurrents et les soumissions répétées.
+
+8. Les applications utilisent un contrat HTTP stable et une URL de service; le conteneur garde les mêmes routes et le même format de requête/réponse. On peut remplacer le processus d'exécution derrière cette URL sans modifier les clients, tant que l'adresse, le réseau et le contrat restent compatibles.
+
+9. Une clé intégrée dans une application mobile publique peut être extraite du paquet; elle n'est donc pas un secret fiable. Elle peut servir à une démonstration locale ou à un environnement contrôlé, mais une application grand public doit s'authentifier par utilisateur auprès d'un backend, qui conserve le secret serveur et délivre/contrôle des jetons limités et révocables.
+
+10. Avant publication, exposer l'API derrière HTTPS avec un certificat valide et configurer l'application pour utiliser l'URL HTTPS. Désactiver le trafic HTTP en clair côté Android (retirer l'autorisation temporaire/configuration cleartext) et ne pas désactiver la validation des certificats.

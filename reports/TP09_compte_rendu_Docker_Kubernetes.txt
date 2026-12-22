@@ -1,0 +1,289 @@
+TP 9 - Conteneuriser un modele avec Docker et le deployer sur Kubernetes
+Compte rendu - execution du 04/12/2026 (Windows 11, PowerShell 5.1)
+Toutes les valeurs ci-dessous sont celles obtenues reellement lors de l'execution.
+
+======================================================================
+ENVIRONNEMENT
+======================================================================
+Docker version 29.1.3, build f52814d (Docker Desktop, 8 Go, 4 CPU)
+kubectl Client Version: v1.34.1
+kind v0.33.0 go1.26.7 windows/amd64 (installe par winget pendant le TP)
+Noeud kind : kindest/node:v1.37.0
+Python machine : 3.11.1 - Python conteneur : 3.12.16
+scikit-learn du venv tp-mlops : 1.9.1
+
+======================================================================
+REMARQUE IMPORTANTE SUR LA VALEUR DE REFERENCE (0,8899 attendu)
+======================================================================
+La probabilite obtenue pour le dossier de Mme Benali est 0,6738, et non 0,8899.
+Verification faite hors conteneur, avec le venv (scikit-learn 1.9.1) :
+  RandomForestClassifier(max_depth=12, n_estimators=300, random_state=42)
+  predict_proba -> 0.6738075124648014
+Le modele models/model.pkl actuel n'est donc plus celui du TP 3 : il a ete
+re-entraine par le pipeline DVC (params.yaml : n_estimators 300, max_depth 12).
+Ce n'est pas un probleme de Docker ni de version : la meme valeur 0,6738 est
+retrouvee sur la machine, dans Docker et dans Kubernetes, ce qui est le vrai
+critere de coherence du TP. Pour retrouver 0,8899, il faudrait remettre le
+modele du TP 3 dans fraude-api/models et reconstruire l'image.
+
+======================================================================
+PARTIE A - DOCKER
+======================================================================
+Etape 1 - Premiers conteneurs
+  python --version                          -> Python 3.11.1
+  docker run --rm python:3.12-slim ...      -> Unable to find image 'python:3.12-slim' locally (telechargement)
+                                               Python 3.12.16
+  print(...)                                -> Bonjour depuis un conteneur
+  docker run --name essai ...               -> Python 3.12.16
+  docker ps                                 -> (vide)
+  docker ps -a                              -> d936c3d38b31  python:3.12-slim  "python --version"  Exited (0)  essai
+  docker rm essai                           -> essai
+
+Etape 2 - Organiser le projet
+  sklearn.__version__ -> 1.9.1 ; dossier tp-mlops/fraude-api cree, models/model.pkl copie.
+
+Etapes 3 a 5 - api/main.py, api/client.py, requirements.txt, Dockerfile, .dockerignore
+  Ecrits exactement comme dans l'enonce, en -Encoding ascii. Dockerfile sans extension (verifie).
+
+Etape 6 - Construction de l'image fraude-api:1.0 (detail BuildKit)
+  [2/6] WORKDIR /app                                   0.1s
+  [3/6] COPY requirements.txt .                        0.2s
+  [4/6] RUN pip install --no-cache-dir -r ...        603.5s   (connexion lente)
+  [5/6] COPY api/ ./api/                               0.3s
+  [6/6] COPY models/ ./models/                         0.5s
+  exporting layers                                    22.6s
+  naming to docker.io/library/fraude-api:1.0
+  docker images fraude-api :
+    IMAGE            ID             DISK USAGE   CONTENT SIZE
+    fraude-api:1.0   7d6356856ad7        691MB          157MB
+
+Etape 7 - Lancer et tester le conteneur
+  docker ps : ab28e8224a85  fraude-api:1.0  "uvicorn api.main:ap..."  Up 4 seconds  0.0.0.0:8000->8000/tcp  fraude
+  /health   : statut ok, version 1.0, hote ab28e8224a85
+  /predict  : fraude True, probabilite 0,6738, version 1.0, hote ab28e8224a85
+  Requete incomplete (sans "nuit") : 422
+  http://localhost:8000/docs : code HTTP 200, routes /health et /predict exposees
+  (le test manuel "Try it out" dans le navigateur reste a faire pour la capture)
+
+Etape 8 - Observer, arreter, nettoyer
+  docker logs : Started server process [1] ... Uvicorn running on http://0.0.0.0:8000
+                "GET /health" 200 OK, "POST /predict" 200 OK, "POST /predict" 422 Unprocessable Entity
+  docker exec ... sklearn -> 1.9.1
+  docker exec ls /app /app/models -> api models requirements.txt / model.pkl
+  docker stats : fraude  CPU 0.24%  MEM 139.3MiB / 7.757GiB
+  docker stop -> Exited (0) ; docker rm -> liste vide
+
+Etape 9 - Ordre des instructions (duree totale mesuree avec Measure-Command)
+  Bon ordre, apres modification du code :
+    [3/6] COPY requirements.txt .  CACHED
+    [4/6] RUN pip install ...      CACHED
+    [5/6] COPY api/ ./api/         0.1s
+    DUREE TOTALE : 4,0 s
+  Mauvais ordre, premiere fois :
+    [3/4] COPY . .                 0.2s
+    [4/4] RUN pip install ...    819.5s
+    DUREE TOTALE : 855,0 s
+  Mauvais ordre, apres modification du code :
+    [3/4] COPY . .                16.8s
+    [4/4] RUN pip install ...    197.0s
+    DUREE TOTALE : 246,3 s
+  Puis : lignes "# modification" supprimees, Dockerfile.mauvais supprime,
+  docker rmi fraude-api:1.1 fraude-api:mauvais.
+
+Etape 10 - Transport sans registre
+  ID avant : 7d6356856ad7 ; fichier fraude-api-1.0.tar : 149,9 Mo
+  docker rmi -> Untagged/Deleted ; docker load -> Loaded image: fraude-api:1.0
+  ID apres : 7d6356856ad7 (identique)
+
+======================================================================
+PARTIE B - KUBERNETES
+======================================================================
+Etape 11 - Cluster kind
+  Creating cluster "tp-mlops" ... Ensuring node image (kindest/node:v1.37.0) ...
+  Set kubectl context to "kind-tp-mlops"
+  1er kubectl get nodes : NotReady (11s) ; 2e : tp-mlops-control-plane Ready control-plane 62s v1.37.0
+  kind load : Image "fraude-api:1.0" with ID "sha256:7d6356856ad7..." not yet present on node ..., loading...
+
+Etapes 12-13 - Deployment + Service
+  deployment.apps/fraude-api created / service/fraude-api created
+  t+0s  : Pending / ContainerCreating
+  t+2s a t+18s : 0/1 Running
+  t+20s : 1/1 Running pour les 2 pods
+  deployment.apps/fraude-api 2/2 ; service/fraude-api ClusterIP 10.96.183.63 80/TCP
+  Pods : fraude-api-7b597b698c-2hc5h, fraude-api-7b597b698c-7qd7h
+  kubectl describe (Events) : Scheduled ; Pulled "Container image fraude-api:1.0 already present on machine" ;
+    Created ; Started ; Warning Unhealthy (x3 over 31s) Readiness probe failed: ... connection refused
+  kubectl logs : Uvicorn running on http://0.0.0.0:8000, puis GET /health 200 OK
+
+Etape 14 - Appel via port-forward
+  Forwarding from 127.0.0.1:8080 -> 8000
+  {"statut":"ok","version":"1.0","hote":"fraude-api-7b597b698c-2hc5h"}
+  {"fraude":true,"probabilite":0.6738,"version":"1.0","hote":"fraude-api-7b597b698c-2hc5h"}
+
+Etape 15 - Repartition (client 10 s)
+  09:58:55 {'v1.0': 21} pods: 2 erreurs: 0
+  09:58:57 {'v1.0': 19} pods: 2 erreurs: 0
+  09:58:59 {'v1.0': 20} pods: 2 erreurs: 0
+  09:59:01 {'v1.0': 20} pods: 2 erreurs: 0
+  09:59:03 {'v1.0': 22} pods: 2 erreurs: 0
+  reponses par pod : {'...-7qd7h': 57, '...-2hc5h': 45}
+
+Etape 16 - Passage a 4 pods
+  Juste apres scale : 2 pods 1/1 + gpnk5 et zszmg en 0/1 ContainerCreating
+  25 s plus tard : 4 pods 1/1 Running
+  Client 6 s : 19, 22, 22 reponses par bilan, pods: 4, erreurs: 0
+  reponses par pod : {'2hc5h': 21, 'gpnk5': 16, 'zszmg': 13, '7qd7h': 13}
+
+Etape 17 - Auto-reparation
+  Avant : 2hc5h (106s), 7qd7h (106s), gpnk5 (41s), zszmg (41s)
+  kubectl delete pod fraude-api-7b597b698c-gpnk5
+  Juste apres : nouveau pod fraude-api-7b597b698c-jx49q 0/1 Running, AGE 8s
+  15 s plus tard : jx49q 1/1 Running, AGE 23s -> recree automatiquement
+  scale --replicas=2 -> il reste 2hc5h et 7qd7h
+
+Etape 18 - Mise a jour 2.0 (client 40 s)
+  Build 2.0 : couches 2 a 4 CACHED ; kind load fraude-api:2.0
+  rollout status : 1 out of 2 new replicas have been updated... 1 old replicas are pending termination...
+                   deployment "fraude-api" successfully rolled out
+  rollout history : revisions 1 et 2
+  Client : v1.0 seul jusqu'a 10:01:44 ; v1.0 et v2.0 ensemble de 10:01:46 a 10:01:58 (~12 s) ;
+           v2.0 seul a partir de 10:02:00 ; erreurs: 0 sur toutes les lignes
+  reponses par pod : {'7b597b698c-2hc5h': 160, '7b597b698c-7qd7h': 102,
+                      '5646748c6d-bsl8m': 101, '5646748c6d-4tj6f': 34}
+  TOTAL : 397 requetes, 0 erreur
+
+Etape 19 - Version 2.1 en panne puis retour arriere (client 50 s)
+  rollout status --timeout=40s : 1 out of 2 new replicas have been updated...
+                                 error: timed out waiting for the condition
+  kubectl get pods : fraude-api-5d84bf5589-ttkfq  0/1  Error  2 (31s ago)  40s
+                     + les 2 pods 2.0 (4tj6f, bsl8m) 1/1 Running
+  kubectl logs du pod en erreur :
+    File ".../joblib/numpy_pickle.py", line 741, in load
+      with open(filename, "rb") as f:
+    FileNotFoundError: [Errno 2] No such file or directory: 'models/modele.pkl'
+  kubectl rollout undo -> rolled back ; successfully rolled out
+  Pods finaux : fraude-api-5646748c6d-4tj6f et -bsl8m, 1/1 Running
+  rollout history : revisions 1, 3, 4 (la 4 = ancienne revision 2, la version 2.0)
+  Client : uniquement {'v2.0': ...} et erreurs: 0 du debut a la fin
+  reponses par pod : {'bsl8m': 280, '4tj6f': 260} -> TOTAL 540 requetes, 0 erreur
+  Code remis : VERSION = "1.0" et models/model.pkl
+
+Etape 20 - Nettoyage
+  deployment.apps "fraude-api" deleted ; service "fraude-api" deleted
+  Deleting cluster "tp-mlops" ... Deleted nodes: ["tp-mlops-control-plane"]
+  docker rmi fraude-api:2.0 fraude-api:2.1 ; fraude-api-1.0.tar supprime
+  Conserve : image fraude-api:1.0 (7d6356856ad7) et dossier fraude-api
+  Commit Git (depot tp-mlops, branche tp6-tp8) : 7524b33f
+    fraude-api/api, requirements.txt, Dockerfile, .dockerignore, k8s/
+
+======================================================================
+QUESTIONS DU COMPTE RENDU
+======================================================================
+1. Image vs conteneur.
+   L'image (python:3.12-slim, fraude-api:1.0) est un modele fige, en lecture
+   seule, compose de couches. Un conteneur est une instance en execution de
+   cette image : a l'etape 1, la meme image a donne plusieurs conteneurs
+   successifs ; "essai", une fois termine, restait visible dans docker ps -a
+   (Exited (0)) jusqu'a docker rm, alors que l'image restait dans docker images.
+   Apres une modification de api/main.py, le conteneur ne voit rien : le code
+   est copie dans l'image au build. Il faut reconstruire l'image
+   (docker build -t fraude-api:x .), arreter/supprimer l'ancien conteneur et
+   en relancer un a partir de la nouvelle image (sous Kubernetes : kind load
+   puis kubectl set image, comme aux etapes 18-19).
+
+2. Pourquoi == dans requirements.txt ?
+   == fige la version exacte : l'image installe toujours les memes
+   bibliotheques, quel que soit le jour du build. Le modele a ete serialise
+   avec scikit-learn 1.9.1 ; sans version, pip installerait la derniere
+   version disponible, qui pourrait refuser de charger le pickle, afficher des
+   avertissements d'incompatibilite, ou donner une probabilite differente. On
+   a verifie la coherence : sklearn 1.9.1 dans le venv et dans le conteneur
+   (docker exec), et la meme probabilite (0,6738) partout.
+
+3. Durees de reconstruction de l'etape 9.
+   Bon ordre apres modification : 4,0 s. Mauvais ordre apres modification :
+   246,3 s (premiere construction mauvais ordre : 855,0 s).
+   Chaque instruction du Dockerfile produit une couche ; Docker reutilise une
+   couche en cache tant que l'instruction et tout ce qui la precede n'ont pas
+   change. Dans le bon ordre, requirements.txt est copie seul et pip est
+   execute avant la copie du code : modifier main.py n'invalide que
+   "COPY api/" et la suite, d'ou CACHED pour pip. Dans le mauvais ordre,
+   "COPY . ." copie tout le dossier : la moindre modification du code
+   invalide cette couche et toutes les suivantes, donc pip reinstalle tout
+   (197,0 s).
+
+4. RUN vs CMD, --host 0.0.0.0, EXPOSE.
+   RUN s'execute pendant la construction et son resultat est grave dans une
+   couche de l'image (pip install). CMD ne s'execute pas au build : c'est la
+   commande lancee au demarrage de chaque conteneur (uvicorn).
+   --host 0.0.0.0 fait ecouter uvicorn sur toutes les interfaces du conteneur ;
+   avec 127.0.0.1 (valeur par defaut), il n'accepterait que les connexions
+   venant de l'interieur du conteneur, et ni le port publie ni la sonde de
+   Kubernetes ne pourraient le joindre.
+   EXPOSE 8000 ne suffit pas : c'est une documentation du port utilise. C'est
+   l'option -p 8000:8000 de docker run qui relie le port de la machine a celui
+   du conteneur (0.0.0.0:8000->8000/tcp dans docker ps).
+
+5. Deployment, Service, etiquette app: fraude-api.
+   Le Deployment decrit l'etat souhaite (image, nombre de replicas, sondes,
+   ressources) et le maintient : il recree un pod supprime (etape 17) et gere
+   la mise a jour progressive (etape 18) et le retour arriere (etape 19).
+   Le Service donne une adresse stable (http://fraude-api, ClusterIP
+   10.96.183.63:80 -> 8000) et repartit les requetes entre les pods (57/45 a
+   l'etape 15). L'etiquette app: fraude-api relie les deux : le Deployment
+   gere les pods qui la portent, le Service envoie le trafic a ces pods.
+   Si le selector du Service indiquait app: fraude, il ne selectionnerait
+   aucun pod : le Service n'aurait aucun point de terminaison et toutes les
+   requetes du client echoueraient (erreurs), alors que les pods tourneraient
+   normalement. (Non teste pendant le TP : deduction de la regle de selection.)
+
+6. 0/1 avant 1/1 ; sans readinessProbe.
+   Le conteneur demarre (Running) mais n'est pret qu'une fois que /health
+   repond : pendant ~20 s, les pods sont restes en 0/1 Running et describe
+   montre "Readiness probe failed: ... connection refused". Tant que la sonde
+   echoue, le Service ne leur envoie aucun trafic.
+   Sans readinessProbe, lors du deploiement de la 2.1, le nouveau pod aurait
+   ete considere pret des le demarrage du conteneur : le Service lui aurait
+   envoye des requetes qui auraient echoue (le processus plante sur
+   FileNotFoundError), et le rollout aurait pu continuer a remplacer les pods
+   2.0 ; les clients auraient vu des erreurs. Avec la sonde, on a mesure 540
+   requetes, 0 erreur, uniquement v2.0.
+
+7. Erreurs pendant la mise a jour de l'etape 18 ; role de preStop.
+   0 erreur sur 397 requetes. preStop (sleep 5) retarde l'arret du conteneur
+   de 5 s quand Kubernetes supprime un ancien pod : le temps que le Service
+   le retire de ses points de terminaison et que les requetes en cours se
+   terminent, au lieu de couper brutalement des connexions.
+   (Partie facultative sans preStop : non realisee.)
+
+8. Tableau avantage / mesure obtenue
+   +--------------+-----------------------------------------------------------+
+   | Avantage     | Mesure obtenue                                            |
+   +--------------+-----------------------------------------------------------+
+   | Coherence    | probabilite 0,6738 identique sur la machine (venv),       |
+   |              | dans Docker (etape 7) et dans Kubernetes (etape 14) ;     |
+   |              | scikit-learn 1.9.1 dans le venv et dans le conteneur      |
+   | Portabilite  | image sauvegardee en un fichier .tar de 149,9 Mo,         |
+   |              | supprimee puis rechargee : meme ID 7d6356856ad7           |
+   | Evolutivite  | 2 pods : 57/45 requetes, 0 erreur (etape 15) ;            |
+   |              | 4 pods prets en < 25 s, 4 pods servent, 0 erreur (16) ;   |
+   |              | pod supprime recree automatiquement (jx49q, etape 17)     |
+   +--------------+-----------------------------------------------------------+
+
+======================================================================
+LIVRABLES - ETAT
+======================================================================
+[fait]     Dossier fraude-api (api/, requirements.txt, Dockerfile, .dockerignore, k8s/) committe : 7524b33f
+[fait]     Les deux durees de l'etape 9 : 4,0 s et 246,3 s
+[fait]     Sorties du client etapes 18 et 19 (ci-dessus)
+[fait]     Captures d'ecran, dossier TP9_captures :
+             etape07_docker_0.6738.png      (Docker : /health, /predict 0,6738, 422)
+             etape14_kubernetes_0.6738.png  (Kubernetes via port-forward : 0,6738)
+             etape17_auto_reparation.png    (get pods avant / apres suppression d'un pod)
+           Les captures ont ete prises lors d'une seconde execution des etapes 7 et 11
+           a 17 (cluster recree puis supprime de nouveau) : les identifiants de
+           conteneur et noms de pods y different donc de ceux du journal ci-dessus
+           (ex. pods 2xmlx/dkkpb, pod supprime wnfzt, pod recree qlc5k).
+[non fait] Capture de la page /docs ("Try it out") : Chrome n'a pas pu ouvrir
+           http://localhost:8000/docs depuis l'extension (la page repondait 200 en
+           PowerShell). A faire a la main si souhaite (facultatif, hors livrables).

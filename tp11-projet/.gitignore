@@ -1,0 +1,11 @@
+api/.env
+api/.venv/
+api/__pycache__/
+web_django/db.sqlite3
+web_django/__pycache__/
+web_django/.venv/
+app_fraude/.dart_tool/
+app_fraude/build/
+app_fraude/.flutter-plugins*
+app_mobile/node_modules/
+**/__pycache__/
